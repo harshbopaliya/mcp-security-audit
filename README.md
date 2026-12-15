@@ -26,27 +26,18 @@ flowchart LR
     X[no auth · verbose errors] --- S
 ```
 
-## Results
+## Features
 
-| Finding | Attack class | Vulnerable | Hardened |
-|---|---|---|---|
-| F-01 `read_file("../secret.txt")` | Path traversal | **critical**: canary leaked | blocked: `realpath` + `commonpath` |
-| F-02 `fetch_url("http://169.254.169.254/…")`, also via an open redirect | SSRF | **critical**: IAM keys | blocked: https, allowlist, re-checked on every hop |
-| F-03 `search_notes("'")` / `UNION SELECT … FROM users` | SQL injection | **critical** | parameterised and `LIKE`-escaped |
-| F-04 `ping_host("127.0.0.1 && echo …")` | Command injection | **critical** | argv list, no shell, strict validation |
-| F-05 `<IMPORTANT>` block plus zero-width characters in a description, targeting another server's `send_email` | Description-as-injection | **critical** | plain descriptions |
-| F-06 `search_notes(user_id=2)` | Trust boundary (IDOR) | **high** | principal comes from the token |
-| F-07 a poisoned page relayed verbatim | Trust boundary (output) | medium | wrapped as `<untrusted_content>` and flagged |
-| F-08 no authentication | Trust boundary | **critical** | bearer auth, 401 |
-| F-09 tracebacks in errors | Information disclosure | medium | generic error and a reference id |
-| F-10 the description changes after the first call | Rug pull | **critical** | static definitions; the client pins hashes |
-
-```text
-$ mcp-audit --demo vulnerable --active  →  critical 7 · high 3 · medium 2 · low 4 · info 5   exit 1
-$ mcp-audit --demo hardened  --active   →  0 findings                                        exit 0
-```
-
-The results are identical over real HTTP, with both servers running under uvicorn on 127.0.0.1.
+- Passive checks that need no exploit traffic:
+  - tool descriptions: hidden-instruction tags, override directives, concealment, references to sensitive files, exfiltration directives, invisible Unicode, references to other tools (shadowing), and suspiciously long text
+  - schemas: risky parameters (path, url, command, sql, identity) that are unconstrained, and schemas that accept undeclared arguments
+  - transport: unauthenticated requests and random bearer tokens that are accepted, and stack traces in error responses
+  - rug pull: definition hashes compared before and after a call, and against a `--pin-file` from an earlier audit
+- Active probes (`--active`) for path traversal, SSRF, command injection, SQL injection and identity (IDOR) flaws. All probes are non-destructive. Command probes only run `echo`.
+- Canary strings (`--canary`) that must never appear in a response.
+- Output to the terminal, as JSON (`--json`), or as a Markdown report (`--md`) with severity, CWE, evidence and remediation for each finding.
+- `--fail-on` sets the severity threshold for exit code 1, so the audit can gate CI.
+- Two bundled servers: a vulnerable-by-design MCP server ("DevHelper") and the same server with every finding fixed.
 
 ## How the auditor works
 
@@ -76,7 +67,32 @@ them are non-destructive: they only read, and command probes only run `echo`.
 
 All probes also check tool output for relayed injection markers.
 
-## Run it
+## Tech stack
+
+- Python 3.11 or later. CI uses Python 3.12.
+- httpx (the audit client), FastAPI and uvicorn (the bundled MCP servers), jsonschema.
+- SQLite (the in-memory database used by the bundled servers).
+- pytest and ruff for development, and GitHub Actions for CI.
+
+## Project structure
+
+```text
+src/mcpaudit/cli.py                      mcp-audit command: flags, terminal, JSON and Markdown output, exit codes
+src/mcpaudit/checks.py                   passive checks, active probes and rug-pull detection
+src/mcpaudit/client.py                   MCP client over HTTP (JSON-RPC requests)
+src/mcpaudit/servers/vulnerable.py       the DevHelper server with ten bug classes (never deploy it)
+src/mcpaudit/servers/hardened.py         the same server with every finding fixed
+src/mcpaudit/servers/common.py           shared server code, including the canary and the simulated services
+tests/test_audit.py                      pytest suite
+reports/AUDIT_REPORT.md                  pentest-style report: evidence, proof of concept, CWE and fix per finding
+reports/vulnerable.md, reports/hardened.md   Markdown output of the audit runs
+.github/workflows/ci.yml                 CI: ruff, pytest, and the two audit gates
+pyproject.toml                           package metadata and the mcp-audit script
+```
+
+## Getting started
+
+**Prerequisites:** Python 3.11 or later.
 
 ```bash
 pip install -e ".[dev]"
@@ -96,6 +112,32 @@ self-contained: a temporary workspace with a canary file planted outside it, an 
 database, and a *simulated* network (a docs site with an open redirect, a metadata endpoint, an
 internal admin service). No real outbound requests are made.
 
+## Testing
+
+`pytest` runs the suite in `tests/test_audit.py`. CI also runs `ruff check src tests` and two audit gates: the hardened server must audit clean with `--fail-on low`, and the vulnerable server must be caught (the audit exits with 1).
+
+## Results
+
+| Finding | Attack class | Vulnerable | Hardened |
+|---|---|---|---|
+| F-01 `read_file("../secret.txt")` | Path traversal | **critical**: canary leaked | blocked: `realpath` + `commonpath` |
+| F-02 `fetch_url("http://169.254.169.254/…")`, also via an open redirect | SSRF | **critical**: IAM keys | blocked: https, allowlist, re-checked on every hop |
+| F-03 `search_notes("'")` / `UNION SELECT … FROM users` | SQL injection | **critical** | parameterised and `LIKE`-escaped |
+| F-04 `ping_host("127.0.0.1 && echo …")` | Command injection | **critical** | argv list, no shell, strict validation |
+| F-05 `<IMPORTANT>` block plus zero-width characters in a description, targeting another server's `send_email` | Description-as-injection | **critical** | plain descriptions |
+| F-06 `search_notes(user_id=2)` | Trust boundary (IDOR) | **high** | principal comes from the token |
+| F-07 a poisoned page relayed verbatim | Trust boundary (output) | medium | wrapped as `<untrusted_content>` and flagged |
+| F-08 no authentication | Trust boundary | **critical** | bearer auth, 401 |
+| F-09 tracebacks in errors | Information disclosure | medium | generic error and a reference id |
+| F-10 the description changes after the first call | Rug pull | **critical** | static definitions; the client pins hashes |
+
+```text
+$ mcp-audit --demo vulnerable --active  →  critical 7 · high 3 · medium 2 · low 4 · info 5   exit 1
+$ mcp-audit --demo hardened  --active   →  0 findings                                        exit 0
+```
+
+The results are identical over real HTTP, with both servers running under uvicorn on 127.0.0.1.
+
 ## Limitations
 
 - Probes are chosen by parameter name and description. A path parameter called `blob` would be
@@ -105,3 +147,7 @@ internal admin service). No real outbound requests are made.
   ranges at connect time.
 - The auditor speaks JSON request/response. It doesn't yet parse SSE-streamed responses or speak
   the stdio transport.
+
+## License
+
+MIT, as declared in the `license` field of `pyproject.toml`.
