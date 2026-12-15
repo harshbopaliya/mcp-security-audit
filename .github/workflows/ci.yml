@@ -1,0 +1,16 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: pytest -q
+      - name: The hardened server must audit clean (active probes)
+        run: mcp-audit --demo hardened --active --fail-on low
+      - name: The vulnerable server must be caught
+        run: "! mcp-audit --demo vulnerable --active > /dev/null"
